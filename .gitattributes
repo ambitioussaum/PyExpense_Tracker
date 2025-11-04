@@ -1,2 +1,304 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+import datetime
+import sqlite3
+import tkinter as tk
+from tkinter import ttk, messagebox
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import numpy as np
+
+# -------------------------
+# Database helpers
+# -------------------------
+def get_connection():
+    return sqlite3.connect("expenses.db")
+
+def create_table():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            category TEXT NOT NULL,
+            amount REAL NOT NULL,
+            description TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+create_table()
+
+def add_expense(date, category, amount, description):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO expenses (date, category, amount, description)
+        VALUES (?, ?, ?, ?)
+    ''', (date, category, amount, description))
+    conn.commit()
+    conn.close()
+
+def update_expense(expense_id, category, amount, description):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute('''
+        UPDATE expenses
+        SET category=?, amount=?, description=?
+        WHERE id=?
+    ''', (category, amount, description, expense_id))
+    conn.commit()
+    conn.close()
+
+def delete_expense(expense_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM expenses WHERE id=?', (expense_id,))
+    conn.commit()
+    conn.close()
+
+def fetch_expenses():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM expenses ORDER BY date")
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+# -------------------------
+# Tkinter GUI
+# -------------------------
+class ExpenseTrackerApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Expense Tracker")
+        self.root.geometry("950x650")
+
+        # Frame for inputs
+        input_frame = tk.Frame(root)
+        input_frame.pack(pady=10)
+
+        tk.Label(input_frame, text="Category").grid(row=0, column=0)
+        self.category_entry = tk.Entry(input_frame)
+        self.category_entry.grid(row=0, column=1)
+
+        tk.Label(input_frame, text="Amount").grid(row=0, column=2)
+        self.amount_entry = tk.Entry(input_frame)
+        self.amount_entry.grid(row=0, column=3)
+
+        tk.Label(input_frame, text="Description").grid(row=0, column=4)
+        self.desc_entry = tk.Entry(input_frame, width=30)
+        self.desc_entry.grid(row=0, column=5)
+
+        tk.Button(input_frame, text="Add Expense", command=self.add_expense_gui).grid(row=0, column=6, padx=10)
+
+        # Treeview to show expenses
+        self.tree = ttk.Treeview(root, columns=("ID", "Date", "Category", "Amount", "Description"), show="headings")
+        for col in ("ID", "Date", "Category", "Amount", "Description"):
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=100 if col != "Description" else 200)
+        self.tree.pack(fill=tk.BOTH, expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.on_select)
+
+        # Graph Frame
+        self.graph_frame = tk.Frame(root)
+        self.graph_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Buttons
+        btn_frame = tk.Frame(root)
+        btn_frame.pack(pady=10)
+
+        tk.Button(btn_frame, text="Refresh", command=self.load_expenses).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Update", command=self.update_selected).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Delete", command=self.delete_selected).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Show Summary", command=self.show_summary).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Plot Monthly Graph", command=self.plot_graph).pack(side=tk.LEFT, padx=5)
+        tk.Button(btn_frame, text="Show Forecast", command=self.show_forecast).pack(side=tk.LEFT, padx=5)
+
+        self.selected_id = None
+        self.load_expenses()
+
+    # -------------------------
+    # Functions
+    # -------------------------
+    def add_expense_gui(self):
+        category = self.category_entry.get().strip()
+        amount = self.amount_entry.get().strip()
+        description = self.desc_entry.get().strip()
+        date = datetime.date.today().strftime("%d-%m-%Y")
+
+        if not category or not amount:
+            messagebox.showerror("Error", "Category and Amount are required")
+            return
+
+        try:
+            amount = float(amount)
+        except ValueError:
+            messagebox.showerror("Error", "Amount must be a number")
+            return
+
+        add_expense(date, category, amount, description)
+        messagebox.showinfo("Success", "Expense added successfully")
+        self.load_expenses()
+        self.category_entry.delete(0, tk.END)
+        self.amount_entry.delete(0, tk.END)
+        self.desc_entry.delete(0, tk.END)
+
+    def load_expenses(self):
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+        for exp in fetch_expenses():
+            self.tree.insert("", tk.END, values=exp)
+
+    def on_select(self, event):
+        selected = self.tree.focus()
+        if selected:
+            values = self.tree.item(selected, "values")
+            self.selected_id = values[0]
+            self.category_entry.delete(0, tk.END)
+            self.category_entry.insert(0, values[2])
+            self.amount_entry.delete(0, tk.END)
+            self.amount_entry.insert(0, values[3])
+            self.desc_entry.delete(0, tk.END)
+            self.desc_entry.insert(0, values[4])
+
+    def update_selected(self):
+        if not self.selected_id:
+            messagebox.showerror("Error", "Please select a record to update.")
+            return
+        category = self.category_entry.get().strip()
+        amount = self.amount_entry.get().strip()
+        description = self.desc_entry.get().strip()
+        if not category or not amount:
+            messagebox.showerror("Error", "Category and Amount are required")
+            return
+        try:
+            amount = float(amount)
+        except ValueError:
+            messagebox.showerror("Error", "Amount must be a number")
+            return
+        update_expense(self.selected_id, category, amount, description)
+        messagebox.showinfo("Success", "Expense updated successfully.")
+        self.load_expenses()
+
+    def delete_selected(self):
+        if not self.selected_id:
+            messagebox.showerror("Error", "Please select a record to delete.")
+            return
+        confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete this expense?")
+        if confirm:
+            delete_expense(self.selected_id)
+            messagebox.showinfo("Deleted", "Expense deleted successfully.")
+            self.load_expenses()
+            self.selected_id = None
+
+    def show_summary(self):
+        rows = fetch_expenses()
+        if not rows:
+            messagebox.showinfo("Summary", "No expenses found.")
+            return
+        df = pd.DataFrame(rows, columns=["ID","Date","Category","Amount","Description"])
+        df['Amount'] = pd.to_numeric(df['Amount'], errors='coerce')
+        df.dropna(subset=['Amount'], inplace=True)
+        df['Date'] = pd.to_datetime(df['Date'], format="%d-%m-%Y", errors='coerce')
+        df.dropna(subset=['Date'], inplace=True)
+        df['Month'] = df['Date'].dt.to_period('M').astype(str)
+
+        total = df['Amount'].sum()
+        by_category = df.groupby('Category')['Amount'].sum()
+        by_month = df.groupby('Month')['Amount'].sum()
+
+        msg = f"Total: {total:.2f}\n\nBy Category:\n{by_category.to_string()}\n\nBy Month:\n{by_month.to_string()}"
+        messagebox.showinfo("Expense Summary", msg)
+
+    def plot_graph(self):
+        for widget in self.graph_frame.winfo_children():
+            widget.destroy()
+
+        rows = fetch_expenses()
+        if not rows:
+            messagebox.showinfo("Graph", "No expenses to plot.")
+            return
+
+        df = pd.DataFrame(rows, columns=["ID","Date","Category","Amount","Description"])
+        df['Amount'] = pd.to_numeric(df['Amount'], errors='coerce')
+        df['Date'] = pd.to_datetime(df['Date'], format="%d-%m-%Y", errors='coerce')
+        df.dropna(subset=['Amount','Date'], inplace=True)
+        df['Month'] = df['Date'].dt.to_period('M').dt.to_timestamp()
+        monthly_totals = df.groupby('Month')['Amount'].sum().sort_index()
+
+        fig, ax = plt.subplots(figsize=(6,4))
+        ax.plot(monthly_totals.index, monthly_totals.values, marker='o', color='blue')
+        ax.set_title("Monthly Expenses")
+        ax.set_xlabel("Month")
+        ax.set_ylabel("Total Amount")
+        ax.grid(True)
+
+        canvas = FigureCanvasTkAgg(fig, master=self.graph_frame)
+        canvas.get_tk_widget().pack()
+        canvas.draw()
+    def show_forecast(self):
+        try:
+            rows = fetch_expenses()
+            if not rows or len(rows) < 2:
+                messagebox.showinfo("Forecast", "Not enough data to forecast. Add more monthly expenses.")
+                return
+
+            df = pd.DataFrame(rows, columns=["ID","Date","Category","Amount","Description"])
+            df['Amount'] = pd.to_numeric(df['Amount'], errors='coerce')
+            df['Date'] = pd.to_datetime(df['Date'], format="%d-%m-%Y", errors='coerce')
+            df.dropna(subset=['Amount','Date'], inplace=True)
+            if df.empty:
+                messagebox.showinfo("Forecast", "No valid data available for forecasting.")
+                return
+
+            df['Month'] = df['Date'].dt.to_period('M').dt.to_timestamp()
+            monthly_totals = df.groupby('Month')['Amount'].sum().sort_index()
+
+            if len(monthly_totals) < 2:
+                messagebox.showinfo("Forecast", "Not enough monthly data to predict future trends.")
+                return
+
+            # Linear regression using numpy
+            X = np.arange(len(monthly_totals))
+            y = monthly_totals.values
+            slope, intercept = np.polyfit(X, y, 1)
+
+            # Predict next few months
+            months_to_predict = 3
+            predictions = {}
+            for i in range(1, months_to_predict + 1):
+                next_index = len(monthly_totals) + i - 1
+                pred_amount = max(0, slope * next_index + intercept)
+                next_month = (monthly_totals.index[-1] + pd.DateOffset(months=i)).strftime("%Y-%m")
+                predictions[next_month] = float(pred_amount)
+
+            # Generate spending advice
+            recent_avg = y[-3:].mean() if len(y) >= 3 else y.mean()
+            next_avg_pred = np.mean(list(predictions.values()))
+            if next_avg_pred > recent_avg * 1.15:
+                advice = "Spending seems to be increasing. Try reviewing discretionary expenses."
+            elif next_avg_pred < recent_avg * 0.9:
+                advice = "Spending trend is decreasing. Keep monitoring essentials."
+            else:
+                advice = "Spending is stable. Maintain current habits."
+
+            # Build message
+            msg = f"Predicted next {months_to_predict} months:\n"
+            for month, amount in predictions.items():
+                msg += f"{month}: {amount:.2f}\n"
+            msg += f"\nAdvice:\n{advice}"
+
+            messagebox.showinfo("Forecast & Advice", msg)
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Forecast failed: {e}")
+
+
+# -------------------------
+# Run the app
+# -------------------------
+root = tk.Tk()
+app = ExpenseTrackerApp(root)
+root.mainloop()
